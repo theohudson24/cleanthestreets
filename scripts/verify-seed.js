@@ -20,7 +20,7 @@ dotenv.config();
     console.log("user found: id=" + u.id + ", email=" + u.email);
     console.log(
       "password valid?",
-      bcrypt.compareSync(process.env.LOCAL_FIXTURE_9, u.passwordHash)
+      bcrypt.compareSync(process.env.LOCAL_FIXTURE_1, u.passwordHash)
     );
   } catch (err) {
     console.error("error:", err);
