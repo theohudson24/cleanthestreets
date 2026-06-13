@@ -92,7 +92,7 @@ function assert(condition, message) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         email: uniqueEmail,
-        password: process.env.LOCAL_FIXTURE_7,
+        password: process.env.LOCAL_FIXTURE_3,
         displayName: "Smoke Test User",
       }),
     },
@@ -262,7 +262,7 @@ function assert(condition, message) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         email: `attacker-${Date.now()}@example.com`,
-        password: process.env.LOCAL_FIXTURE_8,
+        password: process.env.LOCAL_FIXTURE_5,
         displayName: "Attacker User",
       }),
     },
