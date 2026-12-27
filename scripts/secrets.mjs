@@ -64,7 +64,7 @@ function forbidden(file) {
     file,
   );
 }
-function inspect(scope, file, buf, oid) {
+function inspect(scope, file, buf, oid, type) {
   mark(scope, "scanned");
   if (forbidden(file)) mark(scope, "forbidden");
   const text = buf.toString("utf8").replaceAll("\r\n", "\n");
@@ -95,8 +95,17 @@ function inspect(scope, file, buf, oid) {
   if (scope === "build") return;
   if (/(?:[a-z]:[\\/]+users[\\/]+|\/(?:home|Users)\/)[\w.-]+[\\/]/i.test(text))
     mark(scope, "paths");
+  // Only omit GitHub's service mailbox in the actual Git committer header.
+  // A blob named "commit" or a matching line in the message is still scanned.
+  const contacts =
+    type === "commit"
+      ? text.replace(
+          /^(tree [a-f0-9]+\n(?:parent [a-f0-9]+\n)*author [^\n]+\ncommitter GitHub <)noreply@github\.com(?=> \d+ [+-]\d{4}\n)/,
+          "$1",
+        )
+      : text;
   if (
-    [...text.matchAll(/[\w.+-]+@([\w.-]+\.[a-z]{2,})\b/gi)].some(
+    [...contacts.matchAll(/[\w.+-]+@([\w.-]+\.[a-z]{2,})\b/gi)].some(
       ([, domain]) =>
         !/^(?:(?:users\.)?noreply\.github\.com|example\.(?:invalid|org|com)|test\.com)$/i.test(
           domain,
@@ -163,7 +172,7 @@ function batch(scope, files) {
       data[offset + Number(size)] !== 10
     )
       throw Error();
-    inspect(scope, file, data.subarray(offset, offset + Number(size)), id);
+    inspect(scope, file, data.subarray(offset, offset + Number(size)), id, type);
     offset += Number(size) + 1;
   }
   if (offset !== data.length) throw Error();
