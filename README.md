@@ -73,9 +73,9 @@ CleanTheStreets is a collaborative university engineering project. The team comb
 | Team member | University | Field of study |
 | --- | --- | --- |
 | Theo Hudson | UC Santa Cruz | Computer Engineering |
-| Amrith | UC San Diego, formerly UC Santa Cruz | Data Science |
-| Ghisuh | UC Santa Cruz | Computer Science |
-| Ernesto | UC Santa Cruz | Computer Engineering |
+| Ghisuh Na | UC Santa Cruz | Computer Science |
+| Amrith Krishnakumar | UC San Diego, formerly UC Santa Cruz | Data Science |
+| Ernesto Quintanilla | UC Santa Cruz | Computer Engineering |
 
 ## What's next
 
