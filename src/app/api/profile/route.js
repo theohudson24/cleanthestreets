@@ -1,3 +1,4 @@
+import { guardRead } from "@/lib/security";
 import { requireUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import {
@@ -9,7 +10,19 @@ import {
 } from "@/lib/security";
 import { profileUpdateSchema } from "@/lib/validation";
 
-function buildProfile(user, totalReports, fixedReports, groupedByStatus) {
+async function buildProfile(user) {
+  const groupedByStatus = await prisma.report.groupBy({
+    by: ["status"],
+    where: { userId: user.id },
+    _count: { _all: true },
+  });
+  const totalReports = groupedByStatus.reduce(
+    (n, row) => n + row._count._all,
+    0,
+  );
+  const fixedReports =
+    groupedByStatus.find((r) => r.status === "fixed")?._count._all || 0;
+
   const reportStats = {
     reported: 0,
     in_progress: 0,
@@ -32,31 +45,22 @@ function buildProfile(user, totalReports, fixedReports, groupedByStatus) {
     role: user.role,
     memberSince: user.createdAt,
     totalReports,
-    fixedRate: totalReports > 0 ? Math.round((fixedReports / totalReports) * 100) : 0,
+    fixedRate:
+      totalReports > 0 ? Math.round((fixedReports / totalReports) * 100) : 0,
     reportStats,
   };
 }
 
 export async function GET(request) {
+  const blocked = await guardRead(request);
+  if (blocked) return blocked;
   try {
     const auth = await requireUser(request);
     if (auth.response) {
       return auth.response;
     }
 
-    const [totalReports, fixedReports, groupedByStatus] = await Promise.all([
-      prisma.report.count({ where: { userId: auth.user.id } }),
-      prisma.report.count({ where: { userId: auth.user.id, status: "fixed" } }),
-      prisma.report.groupBy({
-        by: ["status"],
-        where: { userId: auth.user.id },
-        _count: { _all: true },
-      }),
-    ]);
-
-    return Response.json(
-      buildProfile(auth.user, totalReports, fixedReports, groupedByStatus)
-    );
+    return Response.json(await buildProfile(auth.user));
   } catch (error) {
     return toErrorResponse(error, "Failed to fetch profile");
   }
@@ -74,7 +78,7 @@ export async function PATCH(request) {
       return csrfError;
     }
 
-    const rateLimitResponse = applyRateLimit(request, {
+    const rateLimitResponse = await applyRateLimit(request, {
       bucket: "profile:update",
       identity: auth.user.id,
       limit: 20,
@@ -87,7 +91,7 @@ export async function PATCH(request) {
 
     const { displayName, bio, location, avatarUrl } = await readValidatedJson(
       request,
-      profileUpdateSchema
+      profileUpdateSchema,
     );
 
     const updatedUser = await prisma.user.update({
@@ -100,21 +104,9 @@ export async function PATCH(request) {
       },
     });
 
-    const [totalReports, fixedReports, groupedByStatus] = await Promise.all([
-      prisma.report.count({ where: { userId: auth.user.id } }),
-      prisma.report.count({ where: { userId: auth.user.id, status: "fixed" } }),
-      prisma.report.groupBy({
-        by: ["status"],
-        where: { userId: auth.user.id },
-        _count: { _all: true },
-      }),
-    ]);
-
-    return Response.json(
-      buildProfile(updatedUser, totalReports, fixedReports, groupedByStatus)
-    );
+    return Response.json(await buildProfile(updatedUser));
   } catch (error) {
-    if (!(error?.issues)) {
+    if (!error?.issues) {
       logSecurityEvent("profile_update_failed", request, {});
     }
     return toErrorResponse(error, "Failed to update profile");

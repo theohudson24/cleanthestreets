@@ -1,3 +1,5 @@
+import "server-only";
+import { testIdentity } from "./config.mjs";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import prisma from "@/lib/prisma";
@@ -36,39 +38,62 @@ export function toPublicUser(user) {
   };
 }
 
-export async function createSession(userId) {
+const publicFields = {
+  id: true,
+  email: true,
+  displayName: true,
+  avatarUrl: true,
+  bio: true,
+  location: true,
+  role: true,
+  createdAt: true,
+  updatedAt: true,
+};
+export function newSession() {
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_DURATION_MS);
+  return { token, expiresAt, sessionTokenHash: hashSessionToken(token) };
+}
 
-  await prisma.session.create({
-    data: {
-      sessionTokenHash: hashSessionToken(token),
-      userId,
-      expiresAt,
-    },
+export async function createSession(user) {
+  const { token, expiresAt, sessionTokenHash } = newSession();
+  await prisma.$transaction(async (tx) => {
+    // Lock the account so an in-flight login cannot outlive a concurrent password change.
+    const [current] =
+      await tx.$queryRaw`SELECT "passwordHash" FROM "User" WHERE id=${user.id} FOR UPDATE`;
+    if (!current || current.passwordHash !== user.passwordHash)
+      throw Error("Credentials changed");
+    await tx.session.create({
+      data: {
+        sessionTokenHash,
+        userId: user.id,
+        expiresAt,
+      },
+    });
   });
-
   return { token, expiresAt };
 }
 
-export async function getCurrentSession(request) {
+export async function getCurrentSession(request, withPassword = false) {
   const token = (await getCookieStore(request)).get(SESSION_COOKIE_NAME)?.value;
-  if (!token) return null;
+  if (!/^[a-f0-9]{64}$/.test(token || "")) return null;
 
   const session = await prisma.session.findUnique({
     where: { sessionTokenHash: hashSessionToken(token) },
-    include: { user: true },
+    select: {
+      id: true,
+      userId: true,
+      expiresAt: true,
+      user: { select: { ...publicFields, passwordHash: withPassword } },
+    },
   });
 
-  if (!session) return null;
-
-  if (session.expiresAt <= new Date()) {
-    await prisma.session
-      .delete({ where: { sessionTokenHash: session.sessionTokenHash } })
-      .catch(() => {});
+  if (
+    !session ||
+    session.expiresAt <= new Date() ||
+    testIdentity(session.user.email)
+  )
     return null;
-  }
-
   return session;
 }
 
@@ -95,11 +120,11 @@ export function isAdmin(user) {
 
 export async function invalidateSession(request) {
   const token = (await getCookieStore(request)).get(SESSION_COOKIE_NAME)?.value;
-  if (!token) return;
+  if (!/^[a-f0-9]{64}$/.test(token || "")) return;
 
-  await prisma.session
-    .delete({ where: { sessionTokenHash: hashSessionToken(token) } })
-    .catch(() => {});
+  await prisma.session.deleteMany({
+    where: { sessionTokenHash: hashSessionToken(token) },
+  });
 }
 
 export function setSessionCookie(response, token, expiresAt) {

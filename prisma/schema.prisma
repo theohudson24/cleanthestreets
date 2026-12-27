@@ -14,6 +14,10 @@ enum UserRole {
 
 enum IssueType {
   pothole
+  cracked_pavement
+  uneven_surface
+  failed_repair
+  other_road_damage
   damaged_road
   debris
   signage
@@ -24,44 +28,79 @@ enum ReportStatus {
   reported
   in_progress
   fixed
+  closed
+  duplicate
+  referred
+  cancelled
+  possible
+  unknown
 }
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  displayName  String
-  avatarUrl    String?
-  bio          String?
-  location     String?
-  role         UserRole @default(user)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  reports      Report[]
-  sessions     Session[]
+  id                String        @id @default(cuid())
+  email             String        @unique
+  passwordHash      String
+  displayName       String
+  avatarUrl         String?
+  bio               String?
+  location          String?
+  role              UserRole      @default(user)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  reports           Report[]
+  sessions          Session[]
+  passwordUpdatedAt DateTime?
+  observations      Observation[]
 }
 
 model Report {
-  id          Int          @id @default(autoincrement())
+  id          Int           @id @default(autoincrement())
   userId      String?
-  user        User?        @relation(fields: [userId], references: [id])
+  user        User?         @relation(fields: [userId], references: [id])
   issueType   IssueType
   description String?
   latitude    Float
   longitude   Float
-  status      ReportStatus @default(reported)
-  severity    Int          @default(1)
+  status      ReportStatus  @default(reported)
+  severity    Int?
   address     String?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
   images      ReportImage[]
 
+  sourceKey        String?
+  source           Source?       @relation(fields: [sourceKey], references: [key])
+  externalId       String?
+  parentId         String?
+  originalCategory String?
+  requestStatus    String?
+  resolution       String?
+  city             String?
+  state            String?
+  dataset          String?
+  confidence       Int?
+  reliability      Int?
+  sourceUpdated    DateTime?
+  sourceClosed     DateTime?
+  lastSeen         DateTime?
+  confirmedAt      DateTime?
+  hidden           Boolean       @default(false)
+  submissionId     String?
+  events           ReportEvent[]
+  observations     Observation[]
+
+  @@unique([sourceKey, externalId])
+  @@unique([userId, submissionId])
+  @@index([latitude, longitude])
+  @@index([longitude, latitude])
+  @@index([sourceKey, status, createdAt])
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@index([issueType, createdAt])
 }
 
 model ReportImage {
+  photo     Photo?
   id        Int      @id @default(autoincrement())
   reportId  Int
   url       String
@@ -84,4 +123,92 @@ model Session {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+model Source {
+  key       String    @id
+  name      String
+  kind      String
+  dataset   String
+  license   String
+  bounds    Json
+  enabled   Boolean   @default(false)
+  cadence   Int
+  tolerance Int
+  attempted DateTime?
+  success   DateTime?
+  published DateTime?
+  watermark DateTime?
+  health    String    @default("pending")
+  reports   Report[]
+  runs      SyncRun[]
+}
+
+model SyncRun {
+  id        Int       @id @default(autoincrement())
+  sourceKey String
+  source    Source    @relation(fields: [sourceKey], references: [key])
+  started   DateTime  @default(now())
+  finished  DateTime?
+  stats     Json?
+  error     String?
+
+  @@index([sourceKey, started])
+}
+
+model Observation {
+  reportId Int
+  userId   String
+  type     String
+  observed DateTime @default(now())
+  report   Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([reportId, userId])
+  @@index([reportId, observed])
+}
+
+model ReportEvent {
+  id       Int      @id @default(autoincrement())
+  reportId Int
+  report   Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  actor    String?
+  action   String
+  evidence String?
+  at       DateTime @default(now())
+
+  @@index([reportId, at])
+}
+
+model Upload {
+  id       String   @id
+  owner    String
+  expires  DateTime
+  metadata Json?
+
+  @@index([expires])
+}
+
+model Throttle {
+  key     String   @id
+  count   Int
+  expires DateTime
+
+  @@index([expires])
+}
+
+
+model Photo {
+  id            String       @id @db.Uuid
+  owner         String
+  data          Bytes
+  bytes         Int
+  width         Int
+  height        Int
+  expires       DateTime?
+  reportImageId Int?         @unique
+  image         ReportImage? @relation(fields: [reportImageId], references: [id], onDelete: Cascade)
+
+  @@index([owner])
+  @@index([expires])
 }

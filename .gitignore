@@ -1,5 +1,5 @@
 # Dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 .yarn/*
@@ -13,7 +13,7 @@
 .nyc_output/
 
 # Next.js
-/.next/
+.next/
 /out/
 
 # Production builds
@@ -30,8 +30,7 @@ pnpm-debug.log*
 
 # Environment and secrets
 .env*
-!.env.example
-!.env*.example
+!/.env.example
 .envrc
 .direnv/
 *.pem
@@ -86,3 +85,53 @@ docker-compose.override.yml
 
 # Prisma client cache
 node_modules/.prisma
+
+# Local diagnostics and private connection files
+.npmrc
+.pgpass
+*.har
+*.heapsnapshot
+playwright-report/
+test-results/
+
+# Private infrastructure, recovery and browser artifacts
+.aws/
+.ssh/
+.codex/
+.docker/
+.netrc
+*.kdbx
+*.jks
+*.p8
+*.der
+id_rsa
+id_ed25519
+*.bak
+*.backup
+*.sql
+!/prisma/migrations/*/migration.sql
+*.sql.*
+*.pgdump
+*.tar
+*.tar.*
+*.zip
+pgdata/
+postgres-data/
+backups/
+recovery/
+uploads/
+!/src/app/api/uploads/
+private-media/
+logs/
+*.pid
+*.log.*
+playwright/.auth/
+blob-report/
+*.webm
+*.trace
+*.sarif
+gitleaks*.json
+security-reports/
+
+# Historical captures stay local pending content and redistribution review.
+/docs/screens/*.png

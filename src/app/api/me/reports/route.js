@@ -1,10 +1,13 @@
+import { guardRead } from "@/lib/security";
 import { getCurrentUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
-import { serializeReport } from "@/lib/reports";
+import { serializeReport, photoRefs } from "@/lib/reports";
 import { parseValidatedSearchParams, toErrorResponse } from "@/lib/security";
 import { myReportsQuerySchema } from "@/lib/validation";
 
 export async function GET(request) {
+  const blocked = await guardRead(request);
+  if (blocked) return blocked;
   try {
     const user = await getCurrentUser(request);
     if (!user) {
@@ -16,14 +19,13 @@ export async function GET(request) {
     const reports = await prisma.report.findMany({
       where: { userId: user.id },
       include: {
-        images: true,
-        user: { select: { id: true, displayName: true } },
+        images: photoRefs,
       },
       orderBy: { createdAt: "desc" },
       take: limit,
     });
 
-    return Response.json(reports.map(serializeReport));
+    return Response.json(reports.map((r) => serializeReport(r, user)));
   } catch (error) {
     return toErrorResponse(error, "Failed to fetch your reports");
   }

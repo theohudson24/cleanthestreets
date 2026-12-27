@@ -1,4 +1,5 @@
-FROM node:20-bookworm-slim AS deps
+FROM node:22-bookworm-slim AS deps
+ENV CHECKPOINT_DISABLE=1
 
 WORKDIR /app
 
@@ -7,9 +8,14 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --no-fund --no-audit
 
-FROM node:20-bookworm-slim AS builder
+FROM node:22-bookworm-slim AS builder
+ENV CHECKPOINT_DISABLE=1
+ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_SELF_HOSTED_TILES=false
+ARG NEXT_PUBLIC_NEARBY_METERS=45
+ARG NEXT_PUBLIC_NEARBY_DAYS=90
 
 WORKDIR /app
 
@@ -22,8 +28,13 @@ COPY . .
 
 RUN npm run prisma:generate
 RUN npm run build
+RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
+  && node -e "require.resolve('prisma'); require('@prisma/client')" \
+  && rm -rf .next/cache
 
-FROM node:20-bookworm-slim AS runner
+FROM node:22-bookworm-slim AS runner
+ENV CHECKPOINT_DISABLE=1
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 
 WORKDIR /app
 
@@ -40,10 +51,11 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/scripts ./scripts
-COPY --from=builder /app/src ./src
+COPY --from=builder /app/src/lib/*.mjs ./src/lib/
 COPY --from=builder /app/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/jsconfig.json ./jsconfig.json
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "npm run prisma -- migrate deploy && npm run prisma:seed && npx next start -H 0.0.0.0 -p 3000"]
+USER node
+CMD ["npm","start"]

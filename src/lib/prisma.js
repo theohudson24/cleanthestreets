@@ -1,11 +1,22 @@
+import "server-only";
 import { PrismaClient } from "@prisma/client";
 
-const globalForPrisma = globalThis;
-
-// Construct PrismaClient with default configuration. Connection comes from DATABASE_URL in environment.
-if (typeof globalForPrisma.__prisma__ === "undefined") {
-  globalForPrisma.__prisma__ = new PrismaClient();
+function createClient() {
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return new PrismaClient();
+  const url = new URL(raw);
+  for (const [key, value] of Object.entries({
+    connection_limit: 8,
+    pool_timeout: 4,
+    connect_timeout: 5,
+    socket_timeout: 12,
+  })) {
+    if (!url.searchParams.has(key)) url.searchParams.set(key, String(value));
+  }
+  return new PrismaClient({
+    datasources: { db: { url: url.href } },
+    errorFormat: "minimal",
+  });
 }
-const prisma = globalForPrisma.__prisma__;
-
+const prisma = (globalThis.__prisma__ ??= createClient());
 export default prisma;

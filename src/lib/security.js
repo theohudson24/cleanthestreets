@@ -1,11 +1,11 @@
+import "server-only";
+import { readBytes, RequestError } from "./body.mjs";
+import { isIP } from "node:net";
+import prisma from "@/lib/prisma";
 import crypto from "crypto";
 import { ZodError } from "zod";
 
 export const CSRF_COOKIE_NAME = "cleanthestreets_csrf";
-
-const RATE_LIMIT_STORE =
-  globalThis.__cleanthestreetsRateLimitStore ||
-  (globalThis.__cleanthestreetsRateLimitStore = new Map());
 
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -14,26 +14,13 @@ function getCookieValue(request, name) {
 }
 
 function getClientIp(request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
-  }
-
-  return "local";
-}
-
-function getRequestPath(request) {
-  try {
-    return new URL(request.url).pathname;
-  } catch {
-    return "unknown";
-  }
-}
-
-function redactValue(value) {
-  if (typeof value !== "string") return value;
-  if (value.length <= 8) return "[redacted]";
-  return `${value.slice(0, 2)}***${value.slice(-2)}`;
+  const forwarded =
+    process.env.TRUST_PROXY === "true" && request.headers.get("x-real-ip");
+  if (forwarded && isIP(forwarded))
+    return isIP(forwarded) === 6
+      ? new URL("http://[" + forwarded + "]").hostname
+      : forwarded;
+  return "shared";
 }
 
 export function createCsrfToken() {
@@ -62,29 +49,29 @@ export function clearCsrfCookie(response) {
 }
 
 export function shouldUseSecureCookies() {
-  if (process.env.COOKIE_SECURE === "true") return true;
+  if (
+    process.env.NODE_ENV === "production" ||
+    process.env.COOKIE_SECURE === "true"
+  )
+    return true;
   if (process.env.COOKIE_SECURE === "false") return false;
   return process.env.NODE_ENV === "production";
 }
 
 export function getCsrfToken(request) {
-  return getCookieValue(request, CSRF_COOKIE_NAME);
+  const token = getCookieValue(request, CSRF_COOKIE_NAME);
+  return /^[0-9a-f]{64}$/.test(token || "") ? token : null;
 }
 
-export function logSecurityEvent(type, request, details = {}) {
-  const payload = {
-    timestamp: new Date().toISOString(),
-    type,
-    path: getRequestPath(request),
-    method: request.method,
-    ip: getClientIp(request),
-    userAgent: request.headers.get("user-agent") || "unknown",
-    details: Object.fromEntries(
-      Object.entries(details).map(([key, value]) => [key, redactValue(value)])
-    ),
-  };
-
-  console.warn(`[security] ${JSON.stringify(payload)}`);
+export function logSecurityEvent(type, request) {
+  console.warn(
+    "[security]",
+    JSON.stringify({
+      type,
+      method: request.method,
+      timestamp: new Date().toISOString(),
+    }),
+  );
 }
 
 export function jsonError(message, status, extras) {
@@ -115,12 +102,32 @@ export function tooManyRequestsError(retryAfterSeconds) {
       headers: retryAfterSeconds
         ? { "Retry-After": String(retryAfterSeconds) }
         : undefined,
-    }
+    },
   );
 }
 
 export async function readValidatedJson(request, schema) {
-  const body = await request.json().catch(() => null);
+  if (
+    !/^application\/json(?:\s*;|$)/i.test(
+      request.headers.get("content-type") || "",
+    )
+  )
+    throw new RequestError(415, "Send JSON.");
+  let body;
+  try {
+    const bytes = await readBytes(request, 16384, 10000);
+    body = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      (key, value) => {
+        if (typeof value === "string" && value.includes("\u0000"))
+          throw Error();
+        return value;
+      },
+    );
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(400, "Invalid JSON.");
+  }
   const result = schema.safeParse(body);
 
   if (!result.success) {
@@ -132,6 +139,11 @@ export async function readValidatedJson(request, schema) {
 
 export function parseValidatedSearchParams(request, schema) {
   const url = new URL(request.url);
+  if (
+    url.search.length > 2048 ||
+    new Set(url.searchParams.keys()).size !== url.searchParams.size
+  )
+    throw new RequestError(400, "Invalid query.");
   const values = Object.fromEntries(url.searchParams.entries());
   const result = schema.safeParse(values);
 
@@ -152,8 +164,16 @@ export function parseValidatedParam(value, schema) {
 }
 
 export function toErrorResponse(error, fallbackMessage) {
+  if (error instanceof RequestError)
+    return jsonError(error.message, error.status);
+  if (["P2024", "P2028", "P1001", "P1008"].includes(error?.code))
+    return jsonError("Service busy. Please retry.", 503);
   if (error instanceof ZodError) {
-    return validationError(error.issues[0]?.message || "Invalid request.");
+    return validationError(
+      error.issues[0]?.code === "unrecognized_keys"
+        ? "Unexpected field."
+        : error.issues[0]?.message || "Invalid request.",
+    );
   }
 
   return serverError(fallbackMessage);
@@ -161,18 +181,21 @@ export function toErrorResponse(error, fallbackMessage) {
 
 export function enforceSameOrigin(request) {
   const origin = request.headers.get("origin");
-  if (!origin) return null;
+  if (
+    process.env.NODE_ENV === "production" &&
+    !/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(
+      process.env.APP_ORIGIN || "",
+    )
+  )
+    return forbiddenError("Configure an HTTPS APP_ORIGIN.");
+  if (request.headers.get("sec-fetch-site") === "cross-site")
+    return forbiddenError();
+  if (!origin) return forbiddenError("Origin required.");
 
   const expectedOrigin = getExpectedOrigin(request);
   if (origin === expectedOrigin) return null;
 
-  if (areEquivalentLocalOrigins(origin, expectedOrigin)) return null;
-
-  logSecurityEvent("csrf_origin_mismatch", request, {
-    origin,
-    expectedOrigin,
-  });
-
+  logSecurityEvent("csrf_origin_mismatch", request);
   return forbiddenError("Cross-site request blocked.");
 }
 
@@ -182,46 +205,7 @@ function getExpectedOrigin(request) {
     return configuredOrigin;
   }
 
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const host = forwardedHost || request.headers.get("host");
-  if (host) {
-    const forwardedProto = request.headers.get("x-forwarded-proto");
-    const requestProtocol = new URL(request.url).protocol.replace(":", "");
-    const protocol = forwardedProto || requestProtocol || "http";
-    return `${protocol}://${host}`;
-  }
-
   return new URL(request.url).origin;
-}
-
-function areEquivalentLocalOrigins(origin, expectedOrigin) {
-  try {
-    const originUrl = new URL(origin);
-    const expectedUrl = new URL(expectedOrigin);
-    const localHosts = new Set([
-      "localhost",
-      "127.0.0.1",
-      "0.0.0.0",
-      "::1",
-      "[::1]",
-    ]);
-
-    return (
-      originUrl.protocol === expectedUrl.protocol &&
-      localHosts.has(originUrl.hostname) &&
-      localHosts.has(expectedUrl.hostname) &&
-      (originUrl.port || defaultPort(originUrl.protocol)) ===
-        (expectedUrl.port || defaultPort(expectedUrl.protocol))
-    );
-  } catch {
-    return false;
-  }
-}
-
-function defaultPort(protocol) {
-  if (protocol === "https:") return "443";
-  if (protocol === "http:") return "80";
-  return "";
 }
 
 export function requireCsrf(request) {
@@ -229,6 +213,7 @@ export function requireCsrf(request) {
     return null;
   }
 
+  if (new URL(request.url).search) return validationError("Unexpected query.");
   const originCheck = enforceSameOrigin(request);
   if (originCheck) {
     return originCheck;
@@ -248,42 +233,59 @@ export function requireCsrf(request) {
   return null;
 }
 
-export function applyRateLimit(request, options) {
-  const now = Date.now();
+export async function applyRateLimit(request, options) {
   const identity = options.identity || getClientIp(request);
-  const key = `${options.bucket}:${identity}`;
+  const key = crypto
+    .createHash("sha256")
+    .update(options.bucket + ":" + identity)
+    .digest("hex");
 
-  for (const [entryKey, entry] of RATE_LIMIT_STORE.entries()) {
-    if (entry.resetAt <= now) {
-      RATE_LIMIT_STORE.delete(entryKey);
-    }
-  }
-
-  const existing = RATE_LIMIT_STORE.get(key);
-  if (!existing || existing.resetAt <= now) {
-    RATE_LIMIT_STORE.set(key, {
-      count: 1,
-      resetAt: now + options.windowMs,
-    });
-    return null;
-  }
-
-  if (existing.count >= options.limit) {
-    const retryAfterSeconds = Math.max(
-      1,
-      Math.ceil((existing.resetAt - now) / 1000)
+  const [entry] = await prisma.$queryRaw`
+ INSERT INTO "Throttle" ("key","count","expires") VALUES (${key},1,now()+${options.windowMs}::int*interval '1 ms')
+ ON CONFLICT ("key") DO UPDATE SET
+ "count"=CASE WHEN "Throttle".expires<=now() THEN 1 ELSE least("Throttle".count+1,1000000) END,
+ expires=CASE WHEN "Throttle".expires<=now() THEN excluded.expires ELSE "Throttle".expires END
+ RETURNING "count","expires"`;
+  if (Math.random() < 0.02)
+    await prisma.$executeRaw`DELETE FROM "Throttle" WHERE key IN (SELECT key FROM "Throttle" WHERE expires<now() LIMIT 100) AND expires<now()`;
+  const limit = Math.max(
+    1,
+    Math.floor(
+      (options.limit * Number(process.env.RATE_LIMIT_PERCENT ?? 100)) / 100,
+    ),
+  );
+  if (entry.count > limit)
+    return tooManyRequestsError(
+      Math.max(1, Math.ceil((entry.expires - Date.now()) / 1000)),
     );
-
-    logSecurityEvent("rate_limit_exceeded", request, {
-      bucket: options.bucket,
-      identity,
-      retryAfterSeconds: String(retryAfterSeconds),
-    });
-
-    return tooManyRequestsError(retryAfterSeconds);
-  }
-
-  existing.count += 1;
-  RATE_LIMIT_STORE.set(key, existing);
+  if (options.reservation)
+    options.reservation.release = () =>
+      prisma.throttle.updateMany({
+        where: { key, expires: entry.expires, count: { gt: 0 } },
+        data: { count: { decrement: 1 } },
+      });
   return null;
+}
+
+export async function guardRead(request, bucket = "read", limit = 120) {
+  try {
+    const url = new URL(request.url);
+    if (url.search.length > 2048) return jsonError("Query too long.", 414);
+    if (new Set(url.searchParams.keys()).size !== url.searchParams.size)
+      return validationError("Repeated parameter.");
+    if (
+      url.search &&
+      ![
+        "/api/map",
+        "/api/reports",
+        "/api/me/reports",
+        "/api/search",
+        "/api/leaderboard",
+      ].includes(url.pathname)
+    )
+      return validationError("Unexpected query.");
+    return await applyRateLimit(request, { bucket, limit, windowMs: 60000 });
+  } catch {
+    return jsonError("Service busy. Please retry.", 503);
+  }
 }

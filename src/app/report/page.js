@@ -1,6 +1,4 @@
-import ReportForm from '@/components/ReportForm';
-
-export default function ReportPage() {
-  return <ReportForm />;
+import Workspace from "@/components/Workspace";
+export default async function Home({ searchParams }) {
+  return <Workspace compose initial={await searchParams} />;
 }
-

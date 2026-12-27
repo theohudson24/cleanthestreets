@@ -1,6 +1,7 @@
+import { guardRead } from "@/lib/security";
 import { getCurrentUser, isAdmin, requireUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
-import { canManageReport, serializeReport } from "@/lib/reports";
+import { details, canManageReport, serializeReport } from "@/lib/reports";
 import {
   applyRateLimit,
   forbiddenError,
@@ -18,21 +19,27 @@ async function parseId(params) {
 }
 
 export async function GET(request, { params }) {
+  const blocked = await guardRead(request);
+  if (blocked) return blocked;
   try {
     const id = await parseId(params);
-    const report = await prisma.report.findUnique({
-      where: { id },
-      include: {
-        images: true,
-        user: { select: { id: true, displayName: true } },
-      },
+    const viewer = await getCurrentUser(request);
+    const report = await prisma.report.findFirst({
+      where: isAdmin(viewer)
+        ? { id }
+        : {
+            id,
+            hidden: false,
+            OR: [{ sourceKey: null }, { source: { enabled: true } }],
+          },
+      include: details,
     });
 
     if (!report) {
       return Response.json({ error: "Report not found" }, { status: 404 });
     }
 
-    return Response.json(serializeReport(report));
+    return Response.json(serializeReport(report, viewer));
   } catch (error) {
     return toErrorResponse(error, "Failed to fetch report");
   }
@@ -50,7 +57,7 @@ export async function PATCH(request, { params }) {
       return csrfError;
     }
 
-    const rateLimitResponse = applyRateLimit(request, {
+    const rateLimitResponse = await applyRateLimit(request, {
       bucket: "reports:update",
       identity: auth.user.id,
       limit: 30,
@@ -64,17 +71,17 @@ export async function PATCH(request, { params }) {
     const id = await parseId(params);
     const existing = await prisma.report.findUnique({
       where: { id },
-      include: {
-        images: true,
-        user: { select: { id: true, displayName: true } },
-      },
+      select: { id: true, userId: true, sourceKey: true, hidden: true },
     });
 
     if (!existing) {
       return Response.json({ error: "Report not found" }, { status: 404 });
     }
 
-    if (!canManageReport(auth.user, existing)) {
+    if (
+      !canManageReport(auth.user, existing) &&
+      !(isAdmin(auth.user) && existing.sourceKey)
+    ) {
       logSecurityEvent("report_update_forbidden", request, {
         userId: auth.user.id,
         reportId: String(id),
@@ -83,7 +90,36 @@ export async function PATCH(request, { params }) {
     }
 
     const body = await readValidatedJson(request, updateReportSchema);
-    const data = {};
+    if (
+      existing.sourceKey &&
+      (!isAdmin(auth.user) || Object.keys(body).some((k) => k !== "hidden"))
+    )
+      return forbiddenError("Source records are read-only.");
+    if (body.hidden !== undefined && !isAdmin(auth.user))
+      return forbiddenError();
+    if (isAdmin(auth.user)) {
+      const blocked = await applyRateLimit(request, {
+        bucket: "moderate",
+        identity: auth.user.id,
+        limit: 20,
+        windowMs: 3600000,
+      });
+      if (blocked) return blocked;
+    }
+    const data = {
+      hidden: body.hidden,
+      events: {
+        create: {
+          actor: auth.user.id,
+          action:
+            body.hidden !== undefined
+              ? body.hidden
+                ? "Hidden"
+                : "Restored"
+              : body.status || "Report edited",
+        },
+      },
+    };
 
     if (body.description !== undefined) {
       data.description = body.description;
@@ -113,16 +149,21 @@ export async function PATCH(request, { params }) {
       data.status = body.status;
     }
 
-    const updated = await prisma.report.update({
-      where: { id },
-      data,
-      include: {
-        images: true,
-        user: { select: { id: true, displayName: true } },
-      },
+    const { events, ...changes } = data;
+    const updated = await prisma.$transaction(async (tx) => {
+      const condition = isAdmin(auth.user)
+        ? { sourceKey: existing.sourceKey }
+        : { userId: auth.user.id, sourceKey: null };
+      const changed = await tx.report.updateMany({
+        where: { id, ...condition },
+        data: changes,
+      });
+      if (!changed.count) throw Error("Report changed");
+      await tx.reportEvent.create({ data: { reportId: id, ...events.create } });
+      return tx.report.findUnique({ where: { id }, include: details });
     });
 
-    return Response.json(serializeReport(updated));
+    return Response.json(serializeReport(updated, auth.user));
   } catch (error) {
     return toErrorResponse(error, "Failed to update report");
   }
@@ -140,7 +181,7 @@ export async function DELETE(request, { params }) {
       return csrfError;
     }
 
-    const rateLimitResponse = applyRateLimit(request, {
+    const rateLimitResponse = await applyRateLimit(request, {
       bucket: "reports:delete",
       identity: auth.user.id,
       limit: 15,
@@ -154,6 +195,7 @@ export async function DELETE(request, { params }) {
     const id = await parseId(params);
     const existing = await prisma.report.findUnique({
       where: { id },
+      select: { id: true, userId: true, sourceKey: true, hidden: true },
     });
 
     if (!existing) {
@@ -168,8 +210,17 @@ export async function DELETE(request, { params }) {
       return forbiddenError();
     }
 
-    await prisma.reportImage.deleteMany({ where: { reportId: id } });
-    await prisma.report.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.reportImage.deleteMany({ where: { reportId: id } });
+      const deleted = await tx.report.deleteMany({
+        where: {
+          id,
+          sourceKey: null,
+          ...(isAdmin(auth.user) ? {} : { userId: auth.user.id }),
+        },
+      });
+      if (!deleted.count) throw Error("Report changed");
+    });
 
     return Response.json({ success: true });
   } catch (error) {
