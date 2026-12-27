@@ -29,6 +29,13 @@ const Map = dynamic(() => import("./Map"), {
   ),
 });
 const overview = { lat: 38.8, lng: -97, zoom: 4 };
+function parseFilters({ category, status, source }) {
+  const filters = {};
+  if (Object.hasOwn(categories, category)) filters.category = category;
+  if (status === "all" || Object.hasOwn(states, status)) filters.status = status;
+  if (/^[a-z]{2,20}$/.test(source || "")) filters.source = source;
+  return filters;
+}
 function useArea(bounds, filters, page, revision) {
   const [result, set] = useState({});
   const started = useRef(false);
@@ -95,15 +102,7 @@ export default function Workspace({ initial, compose = false }) {
   const [highlight, setHighlight] = useState(selected);
   const [point, setPoint] = useState(null),
     [message, setMessage] = useState("");
-  const [filters, setFilters] = useState(() => {
-    const f = {};
-    if (Object.hasOwn(categories, initial.category))
-      f.category = initial.category;
-    if (initial.status === "all" || Object.hasOwn(states, initial.status))
-      f.status = initial.status;
-    if (/^[a-z]{2,20}$/.test(initial.source || "")) f.source = initial.source;
-    return f;
-  });
+  const [filters, setFilters] = useState(() => parseFilters(initial));
   const [camera, setCamera] = useState(() =>
     Math.abs(Number(initial.lat)) <= 85 && Math.abs(Number(initial.lng)) <= 180
       ? {
@@ -188,16 +187,11 @@ export default function Workspace({ initial, compose = false }) {
       if (!event.state?.cts) return;
       const params = new URLSearchParams(location.search);
       const id = Number(params.get("selected"));
-      const next = {};
-      if (Object.hasOwn(categories, params.get("category")))
-        next.category = params.get("category");
-      if (
-        params.get("status") === "all" ||
-        Object.hasOwn(states, params.get("status"))
-      )
-        next.status = params.get("status");
-      if (/^[a-z]{2,20}$/.test(params.get("source") || ""))
-        next.source = params.get("source");
+      const next = parseFilters({
+        category: params.get("category"),
+        status: params.get("status"),
+        source: params.get("source"),
+      });
       geo.current++;
       setFilters(next);
       setPage(1);
