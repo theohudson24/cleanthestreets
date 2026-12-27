@@ -1,19 +1,15 @@
 import { z } from "zod";
 
-export const ISSUE_TYPES = [
-  "pothole",
-  "damaged_road",
-  "debris",
-  "signage",
-  "other",
-];
+import { validUS } from "./geography.mjs";
+import { categories } from "./road.mjs";
+export const ISSUE_TYPES = Object.keys(categories);
 
 export const REPORT_STATUSES = ["reported", "in_progress", "fixed"];
 
 const passwordSchema = z
   .string()
   .min(8, "Password must be at least 8 characters long.")
-  .max(128, "Password must be 128 characters or fewer.")
+  .refine((v) => Buffer.byteLength(v) <= 72, "Password exceeds 72 bytes.")
   .refine((value) => /[A-Z]/.test(value), {
     message: "Password must include at least one uppercase letter.",
   })
@@ -39,22 +35,44 @@ const nullableHttpsUrl = z
   .string()
   .trim()
   .max(2048)
-  .refine((value) => value === "" || /^https:\/\//i.test(value), {
-    message: "Avatar URL must use https.",
-  })
+  .refine(
+    (value) =>
+      value === "" ||
+      (URL.canParse(value) &&
+        new URL(value).protocol === "https:" &&
+        !new URL(value).username &&
+        !new URL(value).password),
+    {
+      message: "Avatar URL must use https.",
+    },
+  )
   .transform((value) => value || null)
   .optional();
 
 export const signinSchema = z
   .object({
-    email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
-    password: z.string().min(8).max(128),
+    email: z
+      .string()
+      .trim()
+      .email()
+      .max(254)
+      .transform((value) => value.toLowerCase()),
+    password: z
+      .string()
+      .min(8)
+      .max(72)
+      .refine((v) => Buffer.byteLength(v) <= 72, "Password exceeds 72 bytes."),
   })
   .strict();
 
 export const signupSchema = z
   .object({
-    email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+    email: z
+      .string()
+      .trim()
+      .email()
+      .max(254)
+      .transform((value) => value.toLowerCase()),
     password: passwordSchema,
     displayName: z.string().trim().min(2).max(60),
   })
@@ -69,30 +87,36 @@ export const profileUpdateSchema = z
   })
   .strict();
 
-const reportImageSchema = z
+export const passwordChangeSchema = z
   .object({
-    url: z.string().trim().url().max(2048).refine((value) => /^https:\/\//i.test(value), {
-      message: "Image URLs must use https.",
-    }),
-    publicId: z.string().trim().max(255).optional().nullable(),
-    width: z.number().int().min(1).max(10000).optional().nullable(),
-    height: z.number().int().min(1).max(10000).optional().nullable(),
-    format: z.string().trim().min(1).max(20).optional().nullable(),
-    bytes: z.number().int().min(1).max(5 * 1024 * 1024).optional().nullable(),
+    currentPassword: z
+      .string()
+      .min(8)
+      .max(72)
+      .refine((v) => Buffer.byteLength(v) <= 72, "Password exceeds 72 bytes."),
+    newPassword: passwordSchema,
   })
-  .strict();
-
+  .strict()
+  .refine(
+    (v) => v.currentPassword !== v.newPassword,
+    "Choose a different password.",
+  );
 export const createReportSchema = z
   .object({
     issueType: z.enum(ISSUE_TYPES),
     description: trimmedOptionalString(500),
     latitude: z.number().min(-90).max(90),
     longitude: z.number().min(-180).max(180),
-    severity: z.number().int().min(1).max(5).optional().default(1),
+    severity: z.number().int().min(1).max(5).nullable().optional(),
     address: trimmedOptionalString(200),
-    images: z.array(reportImageSchema).max(5).optional().default([]),
+    submissionId: z.string().uuid().optional(),
+    images: z.array(z.uuid()).max(5).optional().default([]),
   })
-  .strict();
+  .strict()
+  .refine(
+    (r) => validUS(r.latitude, r.longitude),
+    "Choose a US road location.",
+  );
 
 export const updateReportSchema = z
   .object({
@@ -100,18 +124,19 @@ export const updateReportSchema = z
     address: trimmedOptionalString(200),
     severity: z.number().int().min(1).max(5).optional(),
     issueType: z.enum(ISSUE_TYPES).optional(),
+    hidden: z.boolean().optional(),
     status: z.enum(REPORT_STATUSES).optional(),
   })
   .strict()
   .refine(
     (value) => Object.values(value).some((entry) => entry !== undefined),
-    { message: "No valid changes submitted." }
+    { message: "No valid changes submitted." },
   );
 
 export const reportsQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(100).default(20),
-    page: z.coerce.number().int().min(1).default(1),
+    page: z.coerce.number().int().min(1).max(10000).default(1),
     issueType: z.enum(ISSUE_TYPES).optional(),
     status: z.enum(REPORT_STATUSES).optional(),
     mine: z
@@ -121,14 +146,11 @@ export const reportsQuerySchema = z
   })
   .strict();
 
-export const reportIdSchema = z.coerce.number().int().positive();
-
-export const leaderboardQuerySchema = z
-  .object({
-    period: z.enum(["all", "week"]).default("all"),
-    limit: z.coerce.number().int().min(1).max(50).default(20),
-  })
-  .strict();
+export const reportIdSchema = z
+  .string()
+  .regex(/^[1-9]\d{0,9}$/)
+  .transform(Number)
+  .pipe(z.number().max(2147483647));
 
 export const myReportsQuerySchema = z
   .object({

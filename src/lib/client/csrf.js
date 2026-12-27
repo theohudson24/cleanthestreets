@@ -8,7 +8,8 @@ function readCookie(name) {
   for (const cookie of cookies) {
     const [cookieName, ...rest] = cookie.split("=");
     if (cookieName === name) {
-      return decodeURIComponent(rest.join("="));
+      const value = rest.join("=");
+      return /^[a-f0-9]{64}$/.test(value) ? value : null;
     }
   }
 
@@ -36,6 +37,8 @@ export async function ensureCsrfToken() {
 }
 
 export async function apiFetch(input, init = {}) {
+  if (new URL(input, location.origin).origin !== location.origin)
+    throw Error("Invalid destination.");
   const method = (init.method || "GET").toUpperCase();
   const headers = new Headers(init.headers || {});
 

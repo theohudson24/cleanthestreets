@@ -1,427 +1,366 @@
-'use client';
-
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
-import dynamic from 'next/dynamic';
-import { apiFetch } from '@/lib/client/csrf';
-import ImageUploader from './ImageUploader';
-import LoadingSpinner from './LoadingSpinner';
-
-const Map = dynamic(() => import('./Map'), {
-  ssr: false,
-});
-
-const MAX_DESCRIPTION_LENGTH = 500;
-
-export default function ReportForm() {
-  const router = useRouter();
-  const [formData, setFormData] = useState({
-    description: '',
-    issueType: 'pothole',
-    severity: 1,
-    latitude: null,
-    longitude: null,
-    address: '',
-  });
-  const [imageFiles, setImageFiles] = useState([]);
-  const [locationStatus, setLocationStatus] = useState('pending');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState(null);
-  const [uploadProgress, setUploadProgress] = useState({});
-  const [showMap, setShowMap] = useState(false);
-  const [mapCenter, setMapCenter] = useState([40.7128, -74.006]);
-
-  const centerOnCurrentLocation = () => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          setMapCenter([position.coords.latitude, position.coords.longitude]);
-        },
-        () => {}
-      );
-    }
-  };
-
-  const toggleMap = () => {
-    const nextShow = !showMap;
-    setShowMap(nextShow);
-    if (!showMap && formData.latitude && formData.longitude) {
-      setMapCenter([formData.latitude, formData.longitude]);
-    } else if (!showMap && (!formData.latitude || !formData.longitude)) {
-      centerOnCurrentLocation();
-    }
-  };
-
-  const getLocation = () => {
-    setLocationStatus('loading');
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
-          setFormData((current) => ({
-            ...current,
-            latitude: lat,
-            longitude: lng,
-          }));
-          setMapCenter([lat, lng]);
-          setLocationStatus('success');
-        },
-        () => {
-          setLocationStatus('error');
-          setError('Unable to retrieve your location. Please select on map.');
-        }
-      );
-    } else {
-      setLocationStatus('error');
-      setError('Geolocation is not supported by your browser.');
-    }
-  };
-
-  const handleMapClick = (event) => {
-    const { lat, lng } = event.latlng;
-    setFormData((current) => ({
-      ...current,
-      latitude: lat,
-      longitude: lng,
-    }));
-    setLocationStatus('success');
-  };
-
-  const uploadImages = async (files) => {
-    if (files.length === 0) return [];
-
-    const signatureResponse = await apiFetch('/api/uploads/signature', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-
-    const signatureData = await signatureResponse.json();
-    if (!signatureResponse.ok) {
-      throw new Error(
-        signatureData.error || 'Image uploads are not configured for this environment.'
-      );
-    }
-
-    const {
-      cloudName,
-      apiKey,
-      timestamp,
-      signature,
-      folder,
-      allowedFormats,
-      maxFileBytes,
-      uploadTag,
-    } = signatureData;
-
-    return Promise.all(
-      files.map(async (file, index) => {
-        const extension = file.name.split('.').pop()?.toLowerCase() || '';
-        if (!allowedFormats.includes(extension)) {
-          throw new Error(`Image ${index + 1} must be a JPG, PNG, or WebP file`);
-        }
-
-        if (file.size > maxFileBytes) {
-          throw new Error(`Image ${index + 1} exceeds the 5MB upload limit`);
-        }
-
-        const payload = new FormData();
-        payload.append('file', file);
-        payload.append('api_key', apiKey);
-        payload.append('timestamp', String(timestamp));
-        payload.append('signature', signature);
-        payload.append('folder', folder);
-        payload.append('allowed_formats', allowedFormats.join(','));
-        payload.append('max_file_size', String(maxFileBytes));
-        payload.append('resource_type', 'image');
-        payload.append('tags', uploadTag);
-
-        setUploadProgress((current) => ({ ...current, [index]: 0 }));
-
-        const response = await fetch(
-          `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
-          {
-            method: 'POST',
-            body: payload,
-          }
-        );
-
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState, useEffect, useRef } from "react";
+import { validUS } from "@/lib/geography.mjs";
+import { categories } from "@/lib/road.mjs";
+import { api, Summary } from "./Common";
+import { LocateFixed, MapPin, X } from "lucide-react";
+const draftKey = "cts-draft";
+const empty = { issueType: "pothole", description: "", severity: "" };
+const retained = new Map();
+let expiry;
+export function forgetDraft() {
+  clearTimeout(expiry);
+  retained.clear();
+  try {
+    sessionStorage.removeItem(draftKey);
+  } catch {}
+}
+function Nearby({ point, type, select }) {
+  const [matches, set] = useState([]),
+    [hidden, hide] = useState(false);
+  const { lat, lng } = point;
+  useEffect(() => {
+    const radius = Number(process.env.NEXT_PUBLIC_NEARBY_METERS || 45);
+    const y = radius / 111320,
+      x = y / Math.cos((lat * Math.PI) / 180);
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({
+          south: lat - y,
+          west: Math.max(-180, lng - x),
+          north: lat + y,
+          east: Math.min(180, lng + x),
+          zoom: 19,
+          category: type,
+        });
+        const response = await fetch("/api/map?" + params, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw Error();
         const data = await response.json();
-        if (!response.ok) {
-          setUploadProgress((current) => ({ ...current, [index]: -1 }));
-          throw new Error(data.error?.message || `Image ${index + 1} upload failed`);
-        }
-
-        setUploadProgress((current) => ({ ...current, [index]: 100 }));
-        return {
-          url: data.secure_url,
-          publicId: data.public_id,
-          width: data.width,
-          height: data.height,
-          format: data.format,
-          bytes: data.bytes,
-        };
-      })
-    );
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    setError(null);
-
-    if (!formData.latitude || !formData.longitude) {
-      setError('Please capture or select your location.');
-      return;
-    }
-
-    if (!formData.description.trim()) {
-      setError('Please provide a description.');
-      return;
-    }
-
-    setIsSubmitting(true);
-
-    try {
-      const images = imageFiles.length > 0 ? await uploadImages(imageFiles) : [];
-
-      const response = await apiFetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...formData,
-          images,
-        }),
-      });
-
-      const result = await response.json();
-      if (response.status === 401) {
-        router.push('/signin?redirect=/report');
-        return;
+        if (controller.signal.aborted) return;
+        set(
+          data.items
+            .filter(
+              (r) =>
+                Math.hypot((lat - r.latitude) / y, (lng - r.longitude) / x) <=
+                  1 &&
+                r.days <= Number(process.env.NEXT_PUBLIC_NEARBY_DAYS || 90),
+            )
+            .slice(0, 3),
+        );
+      } catch {
+        if (!controller.signal.aborted) set(null);
       }
-
-      if (!response.ok) {
-        throw new Error(result.error || 'Failed to submit report');
-      }
-
-      router.push(`/report/success?id=${result.id}`);
-    } catch (submitError) {
-      setError(submitError.message || 'An error occurred while submitting your report.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const descriptionLength = formData.description.length;
-  const remainingChars = MAX_DESCRIPTION_LENGTH - descriptionLength;
-
+    }, 300);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [lat, lng, type]);
+  if (matches === null) return <small>Couldn’t check nearby reports.</small>;
+  if (hidden || !matches.length) return null;
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8">
-      <h1 className="text-3xl font-bold text-gray-900 mb-6">Report an Issue</h1>
-
-      <form onSubmit={handleSubmit} className="space-y-8">
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h2 className="text-xl font-semibold text-gray-900 mb-4">Location</h2>
-
-          <div className="space-y-4">
-            <div className="flex items-center gap-4">
+    <section>
+      <strong>Possible match · View existing</strong>
+      {matches.map((r) => (
+        <Summary key={r.id} r={r} onClick={() => select(r)} />
+      ))}
+      <button type="button" onClick={() => hide(true)}>
+        Report a different issue
+      </button>
+    </section>
+  );
+}
+export default function ReportForm({
+  point,
+  setPoint,
+  select,
+  restore,
+  close,
+  locate,
+  user,
+  returnPath,
+  published,
+}) {
+  const [draft, set] = useState(empty),
+    [files, setFiles] = useState([]),
+    [ready, init] = useState(false);
+  const [busy, wait] = useState(""),
+    [message, tell] = useState("");
+  const router = useRouter();
+  const lock = useRef(false),
+    error = useRef();
+  useEffect(() => {
+    if (user === undefined) return;
+    queueMicrotask(() => {
+      let saved;
+      try {
+        saved = JSON.parse(sessionStorage.getItem(draftKey));
+      } catch {}
+      if (
+        saved?.expires > Date.now() &&
+        (!saved.owner || saved.owner === user?.id) &&
+        saved.draft?.submissionId &&
+        Object.hasOwn(categories, saved.draft.issueType) &&
+        (!saved.point || validUS(saved.point.lat, saved.point.lng))
+      ) {
+        set(saved.draft);
+        if (saved.point) {
+          setPoint(saved.point);
+          restore({ ...saved.point, zoom: 17, private: true });
+        }
+        const current = retained.get(saved.draft.submissionId);
+        if (current) setFiles(current);
+        else if (saved.files)
+          tell(
+            "Please reselect your photos after signing in or continue without them.",
+          );
+      } else {
+        forgetDraft();
+        set({ ...empty, submissionId: crypto.randomUUID() });
+      }
+      init(true);
+    });
+  }, [restore, setPoint, user]);
+  useEffect(() => {
+    if (!ready) return;
+    clearTimeout(expiry);
+    expiry = setTimeout(forgetDraft, 3600000);
+    retained.set(draft.submissionId, files);
+    try {
+      sessionStorage.setItem(
+        draftKey,
+        JSON.stringify({
+          draft,
+          owner: user?.id,
+          point,
+          files: files.length,
+          expires: Date.now() + 3600000,
+        }),
+      );
+    } catch {
+      queueMicrotask(() =>
+        tell(
+          "Browser storage unavailable. Keep this tab open and sign in separately.",
+        ),
+      );
+    }
+  }, [draft, point, files, ready, user]);
+  function field(name) {
+    return {
+      value: draft[name],
+      onChange: (e) => set({ ...draft, [name]: e.target.value }),
+    };
+  }
+  function fail(text) {
+    tell(text);
+    requestAnimationFrame(() => error.current?.focus());
+  }
+  async function submit(e) {
+    e.preventDefault();
+    if (lock.current || !ready) return;
+    if (!point || !validUS(point.lat, point.lng))
+      return fail("Choose a US road location on the map or use search.");
+    lock.current = true;
+    wait("Checking account…");
+    tell("");
+    const signIn = () =>
+      router.push("/signin?redirect=" + encodeURIComponent(returnPath));
+    try {
+      const account = (await api("/api/auth/session")).user;
+      if (!account) return signIn();
+      if (user?.id && user.id !== account.id)
+        throw Error("Account changed. Sign back in to continue this draft.");
+      const images = [];
+      for (const [index, item] of files.entries()) {
+        wait("Uploading photo " + (index + 1) + " of " + files.length + "…");
+        if (!item.id || item.owner !== account.id) {
+          const { id } = await api("/api/uploads", "POST", item.file);
+          item.id = id;
+          item.owner = account.id;
+        }
+        images.push(item.id);
+      }
+      wait("Saving report…");
+      const result = await api("/api/reports", "POST", {
+        ...draft,
+        severity: draft.severity ? Number(draft.severity) : null,
+        latitude: point.lat,
+        longitude: point.lng,
+        address: point.name,
+        images,
+      });
+      forgetDraft();
+      published(result);
+    } catch (e) {
+      if (e.status === 401) return signIn();
+      if (e.status === 400 && e.message.includes("Photo expired"))
+        files.forEach((f) => delete f.id);
+      fail(e.message);
+      lock.current = false;
+      wait("");
+    }
+  }
+  return (
+    <form onSubmit={submit} className="stack">
+      <strong className="line">
+        <MapPin />
+        {point
+          ? point.lat.toFixed(5) + ", " + point.lng.toFixed(5)
+          : "Choose the damage location"}
+      </strong>
+      <p>
+        Search above or tap the map. Drag the pin to adjust.
+        {point?.accuracy ? " GPS ±" + point.accuracy + " m." : ""}
+      </p>
+      <button type="button" onClick={locate}>
+        <LocateFixed />
+        Use my location
+      </button>
+      {point && (
+        <details>
+          <summary>Adjust pin with keyboard</summary>
+          <div className="row">
+            {[
+              ["North", 1, 0],
+              ["South", -1, 0],
+              ["East", 0, 1],
+              ["West", 0, -1],
+            ].map(([direction, y, x]) => (
               <button
                 type="button"
+                key={direction}
                 onClick={() => {
-                  if (locationStatus === 'success') {
-                    setFormData((current) => ({
-                      ...current,
-                      latitude: null,
-                      longitude: null,
-                    }));
-                    setLocationStatus('pending');
-                  } else {
-                    getLocation();
+                  const p = {
+                    lat: point.lat + y * 0.00005,
+                    lng:
+                      point.lng +
+                      (x * 0.00005) / Math.cos((point.lat * Math.PI) / 180),
+                  };
+                  if (validUS(p.lat, p.lng)) {
+                    setPoint(p);
+                    restore({ ...p, zoom: 18, private: true });
                   }
                 }}
-                disabled={locationStatus === 'loading'}
-                className="px-4 py-2 bg-green-700 text-white rounded-md shadow-sm hover:bg-green-800 disabled:opacity-50"
               >
-                {locationStatus === 'loading' ? (
-                  <span className="flex items-center">
-                    <LoadingSpinner size="sm" className="mr-2" />
-                    Getting Location...
-                  </span>
-                ) : locationStatus === 'success' ? (
-                  'Location Captured ✓'
-                ) : (
-                  'Use My Location'
-                )}
+                {direction}
               </button>
-
-              <button
-                type="button"
-                onClick={toggleMap}
-                className={`px-4 py-2 rounded-md shadow-sm font-semibold transition-colors ${
-                  showMap
-                    ? 'border border-green-700 bg-white text-green-700'
-                    : 'bg-green-50 text-green-700 hover:bg-green-100'
-                }`}
-              >
-                {showMap ? 'Hide Map' : 'Choose on Map'}
-              </button>
-            </div>
-
-            {showMap && (
-              <div className="h-64 border border-gray-300 rounded-md overflow-hidden">
-                <Map
-                  key={`${formData.latitude ?? 'lat'}-${formData.longitude ?? 'lng'}-${showMap}`}
-                  reports={[]}
-                  center={mapCenter}
-                  onMapClick={handleMapClick}
-                />
-                <p className="text-sm text-gray-600 mt-2">Click on the map to select location</p>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Address (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={formData.address}
-                  onChange={(event) =>
-                    setFormData((current) => ({ ...current, address: event.target.value }))
-                  }
-                  placeholder="Enter address..."
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Latitude
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.latitude?.toFixed(6) || ''}
-                    readOnly
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Longitude
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.longitude?.toFixed(6) || ''}
-                    readOnly
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
-                  />
-                </div>
-              </div>
-            </div>
+            ))}
           </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h2 className="text-xl font-semibold text-gray-900 mb-4">Details</h2>
-
-          <div className="space-y-4">
-            <div>
-              <label htmlFor="issueType" className="block text-sm font-medium text-gray-700 mb-2">
-                Category *
-              </label>
-              <select
-                id="issueType"
-                value={formData.issueType}
-                onChange={(event) =>
-                  setFormData((current) => ({ ...current, issueType: event.target.value }))
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm"
-                required
-              >
-                <option value="pothole">Pothole</option>
-                <option value="damaged_road">Damaged Road</option>
-                <option value="debris">Debris</option>
-                <option value="signage">Signage</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Severity (1-5) *
-              </label>
-              <input
-                type="range"
-                min="1"
-                max="5"
-                value={formData.severity}
-                onChange={(event) =>
-                  setFormData((current) => ({
-                    ...current,
-                    severity: Number(event.target.value),
-                  }))
-                }
-                className="w-full"
-              />
-              <div className="text-sm text-gray-600 mt-1">Current severity: {formData.severity}</div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Description *
-              </label>
-              <textarea
-                value={formData.description}
-                onChange={(event) =>
-                  setFormData((current) => ({
-                    ...current,
-                    description: event.target.value.slice(0, MAX_DESCRIPTION_LENGTH),
-                  }))
-                }
-                rows={4}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm"
-                placeholder="Describe the issue..."
-              />
-              <div className="text-xs text-gray-500 mt-1">{remainingChars} characters remaining</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h2 className="text-xl font-semibold text-gray-900 mb-4">Photos</h2>
-          <ImageUploader
-            images={[]}
-            onImagesChange={setImageFiles}
-            maxImages={5}
-            maxSizeMB={5}
-          />
-          {Object.keys(uploadProgress).length > 0 && (
-            <div className="mt-4 space-y-1 text-sm text-gray-600">
-              {Object.entries(uploadProgress).map(([index, progress]) => (
-                <div key={index}>
-                  Image {Number(index) + 1}:{' '}
-                  {progress === -1 ? 'failed' : `${progress}%`}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-red-700">
-            {error}
-          </div>
-        )}
-
+          <small>Move about 5 metres per step.</small>
+        </details>
+      )}
+      <label>
+        Damage type
+        <select {...field("issueType")}>
+          {Object.entries(categories).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      {point && (
+        <Nearby
+          point={point}
+          type={draft.issueType}
+          select={select}
+          key={[point.lat, point.lng, draft.issueType].join()}
+        />
+      )}
+      <label>
+        Severity (optional)
+        <select {...field("severity")}>
+          <option value="">Not sure</option>
+          {[
+            "Minor wear",
+            "Shallow damage",
+            "Noticeable impact",
+            "Deep or wide",
+            "Major collapse",
+          ].map((v, i) => (
+            <option key={v} value={i + 1}>
+              {i + 1} · {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Details (optional)
+        <textarea
+          rows={2}
+          placeholder="Lane, direction or a nearby landmark"
+          maxLength={500}
+          {...field("description")}
+        />
+      </label>
+      <label>
+        Photos (optional)
+        <input
+          type="file"
+          multiple
+          accept="image/jpeg,image/png,image/webp"
+          onChange={(e) => {
+            const items = Array.from(e.target.files);
+            e.target.value = "";
+            if (
+              files.length + items.length > 5 ||
+              items.some(
+                (f) =>
+                  !["image/png", "image/jpeg", "image/webp"].includes(f.type) ||
+                  f.size > 5242880,
+              )
+            )
+              return fail("Use up to 5 JPG, PNG or WebP photos, 5 MB each.");
+            setFiles([...files, ...items.map((file) => ({ file }))]);
+            tell("");
+          }}
+        />
+      </label>
+      {files.map(({ file }, i) => (
         <button
-          type="submit"
-          disabled={isSubmitting}
-          className="px-6 py-3 bg-green-700 text-white rounded-lg hover:bg-green-800 disabled:opacity-60"
+          key={i}
+          type="button"
+          disabled={!!busy}
+          onClick={() => setFiles(files.filter((_, j) => j !== i))}
         >
-          {isSubmitting ? 'Submitting...' : 'Submit Report'}
+          <X />
+          Remove {file.name}
         </button>
-      </form>
-    </div>
+      ))}
+      <small>
+        Up to five JPG, PNG or WebP images, 5 MB each. Avoid faces, plates and
+        private information. Drafts expire after an hour. Photos may need
+        reselecting after sign-in.
+      </small>
+      <p>
+        Only report when safely stopped. For immediate danger or collapse, call
+        911 when safe.
+      </p>
+      <div role="alert" className="danger" ref={error} tabIndex={-1}>
+        {message}
+      </div>
+      <button className="primary" disabled={!!busy || !ready}>
+        {busy || (user ? "Publish report" : "Sign in to publish")}
+      </button>
+      {!user && (
+        <Link href={"/signup?redirect=" + encodeURIComponent(returnPath)}>
+          Create account to publish
+        </Link>
+      )}
+      <button
+        type="button"
+        disabled={!!busy}
+        onClick={() => {
+          forgetDraft();
+          close();
+        }}
+      >
+        Discard draft
+      </button>
+    </form>
   );
 }

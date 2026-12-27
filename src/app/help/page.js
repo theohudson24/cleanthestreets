@@ -1,95 +1,38 @@
-import Link from 'next/link';
-
-export default function HelpPage() {
+import Link from "next/link";
+import { Page } from "@/components/Common";
+export default function Help() {
   return (
-    <div className="min-h-screen bg-white text-gray-900">
-      <div className="max-w-4xl mx-auto px-4 py-16">
-        <h1 className="text-4xl font-bold text-gray-900 mb-8">Help & FAQ</h1>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">What to Report</h2>
-          <p className="text-gray-700 mb-4">
-            You can report various urban safety issues including:
-          </p>
-          <ul className="list-disc list-inside space-y-2 text-gray-700 mb-4">
-            <li><strong>Potholes:</strong> Damaged road surfaces that need repair</li>
-            <li><strong>Damaged Roads:</strong> Cracks, sinkholes, or other road damage</li>
-            <li><strong>Debris:</strong> Trash, fallen branches, or other obstacles on roadways</li>
-            <li><strong>Signage Issues:</strong> Missing, damaged, or unclear road signs</li>
-            <li><strong>Other Hazards:</strong> Any other safety concerns on public roads</li>
-          </ul>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Safety Tips for Taking Photos</h2>
-          <ul className="list-disc list-inside space-y-2 text-gray-700">
-            <li>Park your vehicle safely before taking photos</li>
-            <li>Be aware of traffic and pedestrians</li>
-            <li>Take photos from a safe distance</li>
-            <li>Ensure good lighting for clear photos</li>
-            <li>Include context in your photos (road signs, landmarks)</li>
-          </ul>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Frequently Asked Questions</h2>
-          
-          <div className="space-y-6">
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                How long does it take to process a report?
-              </h3>
-              <p className="text-gray-700">
-                Reports are typically reviewed within 24-48 hours. The status will be updated as the issue is being addressed.
-              </p>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                Can I report the same issue multiple times?
-              </h3>
-              <p className="text-gray-700">
-                Yes, if an issue hasn&apos;t been fixed, you can report it again. However, we recommend waiting a reasonable amount of time before reporting the same issue.
-              </p>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                How do I update my report?
-              </h3>
-              <p className="text-gray-700">
-                Currently, you can view your reports on the &quot;My Reports&quot; page. Status updates are handled by our team as issues are addressed.
-              </p>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-semibold text-gray-900 mb-2">
-                What information do I need to provide?
-              </h3>
-              <p className="text-gray-700">
-                At minimum, you need to provide a category, description, and location. Photos are optional but highly recommended.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Need More Help?</h2>
-          <p className="text-gray-700 mb-4">
-            If you have additional questions or need support, please contact us:
-          </p>
-          <p className="text-gray-700">
-            <strong>Email:</strong> [contact removed]
-          </p>
-          <p className="text-gray-700 mt-4">
-            Or use our{' '}
-            <Link href="/report" className="text-green-700 hover:text-green-900 underline">
-              contact form
-            </Link>
-            .
-          </p>
-        </div>
-      </div>
-    </div>
+    <Page title="Using the road map">
+      <p>
+        Never use the app while driving or step into traffic. Call 911 from a
+        safe place for an immediate danger such as a road collapse. This map
+        cannot guide safe navigation or dispatch help.
+      </p>
+      <h2>Find a report</h2>
+      <p>
+        Search a US city and state, ZIP or numbered street address. Press Enter
+        to search, use arrow keys and press Enter again to select. Choose a
+        numbered cluster to zoom, or View list to browse without using the map.
+        Filters include older reports.
+      </p>
+      <h2>Read the status</h2>
+      <p>
+        Reported means a request or observation exists. Only explicit evidence
+        supports a repair. A closed or referred ticket can still have road
+        damage. Vehicle detections are possibilities, shown for seven days.
+        After 30 days active reports have dashed edges. After 60 days they need
+        confirmation and after 90 days they move to history. A publisher refresh
+        never confirms the surface.
+      </p>
+      <h2>Report road damage</h2>
+      <p>
+        Choose a location by search, pin or GPS. Check for nearby reports and
+        add a dated observation if you recognize the same damage. Otherwise pick
+        a category and sign in to publish. Use your city’s official service to
+        request a repair.
+      </p>
+      <Link href="/report">Report road damage</Link>
+      <Link href="/about">About the sources</Link>
+    </Page>
   );
 }

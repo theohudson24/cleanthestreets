@@ -14,17 +14,11 @@ if (fs.existsSync(envPath)) {
   dotenv.config({ path: envPath, override: false });
 }
 
-const prismaBin = path.resolve(
-  process.cwd(),
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "prisma.cmd" : "prisma"
-);
+const prismaBin = require.resolve("prisma");
 
-const child = spawn(prismaBin, process.argv.slice(2), {
+const child = spawn(process.execPath, [prismaBin, ...process.argv.slice(2)], {
   stdio: "inherit",
-  env: process.env,
-  shell: process.platform === "win32",
+  env: { ...process.env, CHECKPOINT_DISABLE: "1" },
 });
 
 child.on("exit", (code, signal) => {
@@ -36,7 +30,7 @@ child.on("exit", (code, signal) => {
   process.exit(code ?? 1);
 });
 
-child.on("error", (error) => {
-  console.error("Failed to run Prisma CLI:", error.message);
+child.on("error", () => {
+  console.error("Failed to run Prisma CLI.");
   process.exit(1);
 });

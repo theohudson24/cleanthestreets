@@ -1,69 +1,70 @@
-import Link from 'next/link';
-
-export default function AboutPage() {
+import { sourceLink } from "@/lib/network.mjs";
+import Link from "next/link";
+import { Page } from "@/components/Common";
+import prisma from "@/lib/prisma";
+export const dynamic = "force-dynamic";
+export default async function About() {
+  const feeds = await prisma.source
+    .findMany({ where: { enabled: true }, take: 50, orderBy: { name: "asc" } })
+    .catch(() => null);
   return (
-    <div className="min-h-screen bg-white text-gray-900">
-      <div className="max-w-4xl mx-auto px-4 py-16">
-        <h1 className="text-4xl font-bold text-gray-900 mb-8">About CleanTheStreets</h1>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Our Mission</h2>
-          <p className="text-gray-700 leading-relaxed mb-4">
-            At CleanTheStreets, we believe every voice matters in creating safer, smoother roads for our communities. 
-            Our mission is to empower citizens across the United States to report potholes and road hazards, ensuring 
-            that your input drives real change. Together, we can pave the way for a safer, more efficient transportation 
-            system for everyone.
-          </p>
-          <p className="text-gray-700 leading-relaxed">
-            We&apos;re committed to making it easy for anyone to report issues and track their resolution, creating a 
-            transparent and collaborative approach to maintaining our public infrastructure.
-          </p>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">How It Works</h2>
-          <div className="space-y-4 text-gray-700">
+    <Page title="About CleanTheStreets">
+      <p>
+        Find and report damage to US road surfaces. Reports appear here. We
+        don’t send them to a city or arrange repairs.
+      </p>
+      <Link href="/help">How to report and read the map</Link>
+      <Link href="/privacy">Privacy & data</Link>
+      <h2>Coverage and updates</h2>
+      <p>
+        Community reports are welcome nationwide. Public feeds cover parts of
+        the cities below. A blank map doesn’t mean roads are safe. Times below
+        are UTC.
+      </p>
+      {feeds?.length ? (
+        feeds.map((s) => (
+          <section key={s.key}>
+            <a href={sourceLink(s.dataset)}>{s.name}</a>
             <p>
-              CleanTheStreets is a community-driven platform that connects citizens with local authorities to address 
-              road safety issues. When you report an issue, it appears on our interactive map where everyone can see it. 
-              As issues are addressed, their status updates automatically, keeping the community informed.
+              {s.license} · {s.cadence}h refresh target ·{" "}
+              {new Date().getTime() - Math.min(+s.success, +s.published) >
+              s.tolerance * 3600000
+                ? "stale"
+                : s.health}
+              <br />
+              Published {s.published?.toISOString()}
+              <br />
+              Last sync {s.success?.toISOString()}
             </p>
-            <p>
-              Our platform uses modern web technologies to provide a seamless experience across all devices, making 
-              it easy to report issues on the go or from the comfort of your home.
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8 mb-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Tech Stack</h2>
-          <p className="text-gray-700 mb-4">
-            CleanTheStreets is built with modern, open-source technologies:
-          </p>
-          <ul className="list-disc list-inside space-y-2 text-gray-700">
-            <li><strong>Next.js 15:</strong> React framework for server-side rendering and static site generation</li>
-            <li><strong>React 19:</strong> UI library for building interactive user interfaces</li>
-            <li><strong>Leaflet.js:</strong> Open-source JavaScript library for interactive maps</li>
-            <li><strong>Tailwind CSS:</strong> Utility-first CSS framework for responsive design</li>
-            <li><strong>Cloudinary:</strong> Cloud-based image and video management</li>
-          </ul>
-        </div>
-
-        <div className="bg-white rounded-lg shadow-lg p-8">
-          <h2 className="text-2xl font-semibold text-gray-900 mb-4">Credits</h2>
-          <p className="text-gray-700 mb-4">
-            CleanTheStreets is made possible by the contributions of developers, designers, and community members 
-            who believe in making our streets safer for everyone.
-          </p>
-          <p className="text-gray-700">
-            Map data provided by{' '}
-            <a href="https://www.openstreetmap.org" target="_blank" rel="noopener noreferrer" className="text-green-700 hover:text-green-900 underline">
-              OpenStreetMap
-            </a>
-            .
-          </p>
-        </div>
-      </div>
-    </div>
+          </section>
+        ))
+      ) : (
+        <p>
+          {feeds ? "No municipal feeds enabled." : "Feed health unavailable."}
+        </p>
+      )}
+      <h2>Chicago data notice</h2>
+      <p>
+        This site provides applications using data that has been modified for
+        use from its original source, www.cityofchicago.org, the official
+        website of the City of Chicago. The City of Chicago makes no claims as
+        to the content, accuracy, timeliness, or completeness of any of the data
+        provided at this site. The data provided at this site is subject to
+        change at any time. It is understood that the data provided at this site
+        is being used at one’s own risk.
+      </p>
+      <h2>Map and search</h2>
+      <p>
+        Map data ©{" "}
+        <a href="https://www.openstreetmap.org/copyright">
+          OpenStreetMap contributors
+        </a>{" "}
+        (ODbL). Postal locations adapted from{" "}
+        <a href="https://www.geonames.org/">GeoNames</a> under{" "}
+        <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. US
+        Census Bureau street matches and generalized Census boundaries via US
+        Atlas are approximate. Check the exact pin before submitting.
+      </p>
+    </Page>
   );
 }

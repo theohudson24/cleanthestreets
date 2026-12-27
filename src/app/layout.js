@@ -1,20 +1,21 @@
-import "../styles/globals.css";
-import NavigationBar from "@/components/navigatiorbar";
-import Footer from "@/components/Footer";
-
+import { connection } from "next/server";
+import "leaflet/dist/leaflet.css";
+import "@/styles/globals.css";
 export const metadata = {
-  title: "CleanTheStreets - Report Urban Safety Issues",
-  description: "Report and view urban safety issues like potholes and road hazards on an interactive map",
+  title: "CleanTheStreets · Road damage map",
+  description:
+    "Find and report potholes and road surface damage in the US. Explore community and public records.",
 };
-
-export default function RootLayout({ children }) {
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+export default async function Layout({ children }) {
+  await connection();
   return (
     <html lang="en">
-      <body suppressHydrationWarning className="antialiased flex flex-col min-h-screen">
-        <NavigationBar />
-        <main className="flex-1">{children}</main>
-        <Footer />
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

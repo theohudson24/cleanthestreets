@@ -1,6 +1,7 @@
+import { guardRead } from "@/lib/security";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
-import { serializeReport } from "@/lib/reports";
+import { serializeReport, photoRefs } from "@/lib/reports";
 import {
   applyRateLimit,
   parseValidatedSearchParams,
@@ -11,14 +12,19 @@ import {
 import { createReportSchema, reportsQuerySchema } from "@/lib/validation";
 
 export async function GET(request) {
+  const blocked = await guardRead(request);
+  if (blocked) return blocked;
   try {
     const user = await getCurrentUser(request);
     const { limit, page, issueType, status, mine } = parseValidatedSearchParams(
       request,
-      reportsQuerySchema
+      reportsQuerySchema,
     );
 
-    const where = {};
+    const where = {
+      hidden: false,
+      OR: [{ sourceKey: null }, { source: { enabled: true } }],
+    };
 
     if (issueType) {
       where.issueType = issueType;
@@ -40,10 +46,10 @@ export async function GET(request) {
       prisma.report.findMany({
         where,
         include: {
-          images: true,
-          user: { select: { id: true, displayName: true } },
+          images: photoRefs,
+          source: true,
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -51,7 +57,7 @@ export async function GET(request) {
     ]);
 
     return Response.json({
-      items: reports.map(serializeReport),
+      items: reports.map((r) => serializeReport(r, user)),
       pagination: {
         page,
         limit,
@@ -76,48 +82,93 @@ export async function POST(request) {
       return csrfError;
     }
 
-    const rateLimitResponse = applyRateLimit(request, {
+    const body = await readValidatedJson(request, createReportSchema);
+    const rateLimitResponse = await applyRateLimit(request, {
       bucket: "reports:create",
       identity: auth.user.id,
-      limit: 15,
-      windowMs: 15 * 60 * 1000,
+      limit: 10,
+      windowMs: 3600000,
     });
 
     if (rateLimitResponse) {
       return rateLimitResponse;
     }
 
-    const body = await readValidatedJson(request, createReportSchema);
-
-    const created = await prisma.report.create({
-      data: {
-        user: { connect: { id: auth.user.id } },
-        issueType: body.issueType,
-        description: body.description,
-        latitude: body.latitude,
-        longitude: body.longitude,
-        severity: body.severity,
-        address: body.address,
-        images: body.images.length > 0
-          ? {
-              create: body.images.map((image) => ({
-                url: image.url,
-                publicId: image.publicId ?? null,
-                width: image.width ?? null,
-                height: image.height ?? null,
-                format: image.format ?? null,
-                bytes: image.bytes ?? null,
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        images: true,
-        user: { select: { id: true, displayName: true } },
-      },
+    const { images, ...fields } = body;
+    const userId = auth.user.id;
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(9,hashtext(${userId}))`;
+      if (fields.submissionId) {
+        const prior = await tx.report.findFirst({
+          where: { submissionId: fields.submissionId, userId },
+          include: { images: photoRefs },
+        });
+        if (prior) return prior;
+      }
+      // Legacy clients without a submission UUID also need protection against rapid repeats.
+      const duplicate = await tx.report.findFirst({
+        where: {
+          userId,
+          sourceKey: null,
+          issueType: fields.issueType,
+          latitude: fields.latitude,
+          longitude: fields.longitude,
+          description: fields.description ?? null,
+          address: fields.address ?? null,
+          severity: fields.severity ?? null,
+          createdAt: { gt: new Date(Date.now() - 60000) },
+        },
+        include: { images: photoRefs },
+      });
+      if (duplicate) {
+        if (!images.length && !duplicate.images.length) return duplicate;
+        return "duplicate";
+      }
+      const available = {
+        owner: userId,
+        reportImageId: null,
+        expires: { gt: new Date() },
+      };
+      const uploads = await tx.photo.findMany({
+        where: { ...available, id: { in: images } },
+        select: { id: true, width: true, height: true, bytes: true },
+      });
+      if (uploads.length !== images.length) return null;
+      const report = await tx.report.create({
+        data: { ...fields, userId },
+        select: { id: true },
+      });
+      for (const { id, ...meta } of uploads) {
+        const image = await tx.reportImage.create({
+          data: {
+            ...meta,
+            reportId: report.id,
+            url: "/api/photos/" + id,
+            format: "webp",
+          },
+        });
+        const claimed = await tx.photo.updateMany({
+          where: { ...available, id },
+          data: { reportImageId: image.id, expires: null },
+        });
+        if (!claimed.count) throw Error("Photo already claimed");
+      }
+      return tx.report.findUnique({
+        where: { id: report.id },
+        include: { images: photoRefs },
+      });
     });
-
-    return Response.json(serializeReport(created), { status: 201 });
+    if (created === "duplicate")
+      return Response.json(
+        { error: "A matching report was just submitted. Check My reports." },
+        { status: 409 },
+      );
+    if (!created)
+      return Response.json(
+        { error: "Photo expired or unavailable. Reselect it." },
+        { status: 400 },
+      );
+    return Response.json(serializeReport(created, auth.user), { status: 201 });
   } catch (error) {
     return toErrorResponse(error, "Failed to create report");
   }
